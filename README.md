@@ -137,16 +137,21 @@ xfq run test --serial <device-serial> --dry-run
 
 ## 样本反馈
 
-如果一个样本跑不通，按最小材料格式反馈。尽量包含：
+如果一个样本跑不通，按最小材料打包发给作者。智能体走 `xfqtrace-workflow` skill 第 12 节：先收 APK + recipe + 完整命令，再收本轮日志，自己按四类写 `guess`，再打 zip。尽量包含：
 
 ```text
-apk: <package / version / source>
-json: <recipe.json or CONFIG snippet>
-target: libxxx.so!0xoffset
-sig: <optional JNI/RegisterNatives name/signature>
-steps: <trigger steps + whether clear data/login needed>
-backend: <xfinject | frida-server>
-logs: <logcat/crash/trace dir>
+package: <包名 / 版本 / APK 来源>
+backend: xfinject | frida-server
+command: <完整命令>
+target: libxxx.so!0x偏移  或  libxxx.so!<symbol>
+sig: <可选，JNI/RegisterNatives 签名>
+recipe/js: recipe.json 或 CONFIG 关键段
+steps: <触发步骤；是否登录/清缓存/首启>
+device: <serial> <Android 版本>
+logs: logcat.txt / crash_summary / xfinject.log（大 lz4 只写路径）
+category: App自身 | 环境不干净 | Frida检测 | 工具/配置
+guess: <大概原因>
+tried: <已试过>
 ```
 
-`sig` 是 Java native 方法签名，例如 `(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;`。
+`sig` 是 Java native 方法签名，例如 `(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;`。不要整份 kit、不要几百 MB 的 lz4。密码 / superkey / 星球地址不要写进包里。

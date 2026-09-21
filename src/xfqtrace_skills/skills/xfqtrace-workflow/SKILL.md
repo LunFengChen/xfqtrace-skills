@@ -1,6 +1,6 @@
 ---
 name: xfqtrace-workflow
-description: 当智能体需要帮助用户安装 xfQTrace kit、定位 kit 目录、用 kit 里的 全自动化trace.py 跑 trace、配置 recipe.json/CONFIG/hook_format/filter/exclude、选择 xfinject/frida-server 后端、查看 logcat/trace 产物、对 trace 日志做后处理检索（ripgrep/traceui）、诊断 App 自身问题/环境不干净/Frida 检测/trace 不触发时使用。公开 pip 包不包含私有 kit/APK/密码，kit 需要进 x1a0f3n9 知识星球获取。
+description: 当智能体需要帮助用户安装 xfQTrace kit、定位 kit 目录、用 kit 里的 全自动化trace.py 跑 trace、配置 recipe.json/CONFIG/hook_format/filter/exclude、选择 xfinject/frida-server 后端、查看 logcat/trace 产物、对 trace 日志做后处理检索（ripgrep/traceui）、诊断 App 自身问题/环境不干净/Frida 检测/trace 不触发、把跑不通的样本打包反馈给作者时使用。公开 pip 包不包含私有 kit/APK/密码，kit 需要进 x1a0f3n9 知识星球获取。
 ---
 
 # xfQTrace 智能体工作流
@@ -13,39 +13,42 @@ description: 当智能体需要帮助用户安装 xfQTrace kit、定位 kit 目�
 
 ```bash
 # kit zip 和密码请进入 x1a0f3n9 知识星球获取；公开 pip 包不内置私有 kit
-xfq init ./xfqtrace-kit-<version>.zip -p <password>
+xfq install ./xfqtrace-kit-<version>.zip -p <password>
+xfq versions
 xfq doctor --serial <serial>
-xfq paths
+kit_root=$(xfq prefix)
 ```
 
 Windows 不想放默认 C 盘时：
 
 ```powershell
-xfq init .\xfqtrace-kit-<version>.zip -p <password> --dir D:\xfqtrace
+xfq install .\xfqtrace-kit-<version>.zip -p <password> --dir D:\xfqtrace
 ```
 
-默认安装位置：
+`xfq init` 仍可用，等同于 `xfq install`。定位 kit 用 `xfq prefix` / `xfq paths`，不要手写平台路径。默认布局（Linux/macOS 相同，都是 XDG）：
 
 | 平台 | kit 位置 |
 | --- | --- |
-| Linux | `~/.local/share/xfqtrace/versions/<version>/xfqtrace-kit` |
-| macOS | `~/Library/Application Support/xfqtrace/versions/<version>/xfqtrace-kit` |
-| Windows | `%LOCALAPPDATA%\xfqtrace\versions\<version>\xfqtrace-kit` |
+| Linux / macOS | `~/.local/share/xfqtrace/versions/<version>/` |
+| Windows | `%LOCALAPPDATA%\xfqtrace\versions\<version>\` |
 
-`xfq doctor` 只检查环境。没有 KPM/`xfvmahide.kpm` 时要提醒，但普通 trace 不一定需要；如果要安装隐藏模块，按 doctor 给出的命令走 APatch/KernelPatch 授权/密码流程。
+`xfq doctor` 检查环境，可选 `--install-kpm`。没有 KPM/`xfqtrace-hide.kpm` 时要提醒，但普通 trace 不一定需要；如果要安装隐藏模块，按 doctor 给出的命令走 APatch/KernelPatch 授权/密码流程。APatch 能过 Clang CFI（顺着 `cfi_jt` 补丁真函数），过不了联发科 MKP（dmesg `MKP_ERR`）。MKP 机上 `maps_backend=none` 是正常的：用户态 so 改名还在，内核 maps 行滤不了；不要把 `payload add` / `HOOK_NO_ERR` 当成 maps 已藏。Pixel 等没开 MKP 的机加载时自动走 `seq_ops`/`seq_fn`/`inline`/`syscall`（补丁必须真写进函数体才算成功；有 CFI 也可以）。
 
-`libxfqtrace.so` 和 `xfinjectd` 都是 kit 必需文件。因为默认后端是 `xfinject`，所以 `xfq init`/`xfq doctor` 如果报缺 `bin/xfinjectd`，不要继续跑默认 trace，应该让用户重新安装完整 kit；`xj3`/frida-server 仍然不随 kit 打包，只在用户显式选择 `--inject-backend frida-server` 时才需要。
+`libxfqtrace.so` 和 `xfinjectd` 都是 kit 必需文件。因为默认后端是 `xfinject`，所以 `xfq install`/`xfq doctor` 如果报缺 `bin/xfinjectd`，不要继续跑默认 trace，应该让用户重新安装完整 kit；`xj3`/frida-server 仍然不随 kit 打包，只在用户显式选择 `--inject-backend frida-server` 时才需要。
 
-2.1+ kit 的样本可以只带 `examples/<package>/recipe.json`；`xfq init`/`xfq run` 必须兼容这种 recipe-only 样本，同时继续兼容 2.0 的 `半自动化trace.js` 样本。
+2.1+ kit 的样本可以只带 `examples/<package>/recipe.json`；`xfq install`/`xfq run` 必须兼容这种 recipe-only 样本，同时继续兼容 2.0 的 `半自动化trace.js` 样本。
 
 ## 2. AI 跑 trace 的命令
 
 进入 kit 根目录，或使用绝对路径调用：
 
 ```bash
-cd <kit-root>
+kit_root=$(xfq prefix)
+cd "$kit_root"
 python ./全自动化trace.py -p <package> --serial <serial> --inject-backend xfinject
 ```
+
+也可以：`xfq exec -- python 全自动化trace.py -p <package> --serial <serial> --inject-backend xfinject`。
 
 常用命令：
 
@@ -71,7 +74,7 @@ python ./全自动化trace.py -p com.target.app --serial <serial> --inject-backe
 
 重要事实：
 
-- Python 脚本源码默认 `--inject-backend frida-server`，所以 AI 想用 xfinject 必须显式传 `--inject-backend xfinject`。
+- Python 脚本源码默认 `--inject-backend xfinject`。只有改用 `frida-server` 时才需要显式传 `--inject-backend frida-server`。
 - 普通启动前脚本会先 `am force-stop <package>`。
 - 默认 auto-click 开启；默认不 `pm clear`，保留登录态/风控缓存。
 - 默认 `--log-viewer none`：不把 xfQTrace logcat 实时刷到 Python 控制台。
@@ -83,7 +86,7 @@ python ./全自动化trace.py -p com.target.app --serial <serial> --inject-backe
 本地输出目录一般在：
 
 ```text
-<kit-root>/examples/<package>/logs/<N>/
+<kit-root>/examples/<package>/xfqtrace_logs/<N>/
 ```
 
 重点文件：
@@ -91,8 +94,11 @@ python ./全自动化trace.py -p com.target.app --serial <serial> --inject-backe
 | 文件 | 用途 |
 | --- | --- |
 | `logcat.txt` | 最重要，包含 `xfQTrace`、崩溃、JNI 错误等诊断信息。 |
-| `crash_summary.txt` | 有崩溃时生成的摘要。 |
-| `*.log.lz4` / `*.log` | trace 数据；有 lz4 时脚本会尝试自动解压。 |
+| `crash_summary.txt` / `*.crash.txt` | 有崩溃时生成的摘要。 |
+| `xfinject.log` | 默认 xfinject 后端的注入过程。 |
+| `hide_kmsg.txt` | 用了 xfqtrace-hide 时从设备拉回的 KPM 日志。 |
+| `*.log.lz4` / `*.log` | 文本 trace；有 lz4 时脚本会尝试自动解压。 |
+| `*.xfttd` | `out_format: "xfttd"` 时的二进制主产物；旁边的 `.log` 只是 sidecar。 |
 | `*.meta` | 线程/block 元信息。 |
 
 默认终端不显示实时 logcat；如果需要现场看：
@@ -144,7 +150,7 @@ rg -n 'pattern' examples/<package>/
 
 2. **traceui 导入（交互式查看）**:`out_format: "traceui"` 的日志可以直接导入 traceui 看调用流，适合需要交互式跳转、看执行序列结构的场景；批量定位、统计、跨文件搜索仍回退到 rg。
 
-原则：**先 rg 定位到行号和上下文，再决定要不要导入 traceui 细看**。不要为了一次性检索去写脚本解析 trace 格式。
+原则：**先 rg 定位到行号和上下文，再决定要不要导入 traceui 细看**。不要为了一次性检索去写脚本解析 trace 格式。`out_format: "xfttd"` 的 `.xfttd` 是二进制，不要用 rg 扫它；文本 sidecar `.log` 仍可 rg。
 
 ## 4. 配置加载优先级
 
@@ -158,7 +164,7 @@ rg -n 'pattern' examples/<package>/
 
 ## 5. recipe.json 写法
 
-`recipe.json` 必须是 JSON 对象，至少包含 `target` 和 `options`。JSON 里 `offset` 统一写十六进制字符串，例如 `"0x1234"`；不要写十进制，也不要写运行时绝对地址。
+`recipe.json` 必须是 JSON 对象，至少包含 `target` 和 `options`。有导出符号时优先写 `target.symbol`（arm 时从已加载 SO 的 `.dynsym` 解析，优先于 offset）。JSON 里 `offset` 统一写十六进制字符串，例如 `"0x1234"`；不要写十进制，也不要写运行时绝对地址。
 
 ```json
 {
@@ -167,6 +173,7 @@ rg -n 'pattern' examples/<package>/
   "target": {
     "type": "func",
     "so_name": "libtarget.so",
+    "symbol": "Java_com_example_Foo_bar",
     "offset": "0x1234"
   },
   "options": {
@@ -190,8 +197,11 @@ JSON 本身不支持注释，所以版本号直接写在 `app_version`；安装�
 
 | 字段 | 说明 |
 | --- | --- |
-| `inline_hook_backend` | `0`=shadowhook，`1`=frida-gum，`2`=Dobby；一般先用 2。 |
-| `out_format` | 常用 `traceui`；`xfqtrace` 信息更多但更大。 |
+| `inline_hook_backend` | `0`=shadowhook，`1`=frida-gum，`2`=Dobby，`3`=xfqhide_shadow；一般先用 2。 |
+| `plt_hook_backend` | spawn 加载监听：`0`=ByteHook，`1`=LSPlt。不 patch linker 正文。 |
+| `out_format` | 常用 `traceui`；`xfqtrace` 更大；`"xfttd"` 写并行 `.xfttd`，文本 `.log` 当 sidecar。 |
+| `dlopen_watch_hooks` | 默认 true。DexProtector / ACB 在 linker 里自旋时改 `false`，退回 maps 轮询。 |
+| `reflection_thread_hook` | 默认 false。要跟 `pthread_create` / `__bionic_clone` 子线程才开。 |
 | `lz4_compression` | 建议 `{ "enable": true, "level": 0 }`。 |
 | `stop_condition.max_traces` | 命中几次目标调用后自然停。 |
 | `hook_format` | 参数/返回值类型，JNI 参数必须谨慎。 |
@@ -200,10 +210,8 @@ JSON 本身不支持注释，所以版本号直接写在 `app_version`；安装�
 | `memory_trace` | 内存访问记录，默认别开。 |
 | `sync_flush` | 排查最后日志时临时开，性能很差。 |
 | `logging` | native 日志节奏；不要把 pidcat/logcat 配到这里。 |
-| `multi_thread_trace` | 多线程命中同一目标时分别创建 VM/logger；默认关，确认需要抓并发时再开。 |
-| `trace_modules` | 默认排除的第三方库显式纳入，例如 `["libmmkv2.so"]`。 |
-| `exclude_modules` | 额外模块排除，适合确认只是噪音的 App SO。 |
-| `exclude` / `exclude_ranges` | 排除模块或地址段，减少公共库噪音。 |
+| `multi_thread_trace` | 必须保持 `false`。写成 `true` 会 `fail_config`。 |
+| `exclude_ranges` | 按地址段排除噪音。当前引擎不接受 `trace_modules` / `exclude_modules`。 |
 
 ## 6. hook_format 速查
 
@@ -245,20 +253,7 @@ JNI 参数通常：`x0=JNIEnv*`，`x1=this/jclass`，业务参数从 `x2` 开始
 }
 ```
 
-```json
-"exclude": { "modules": ["libc.so", "libart.so", "liblog.so"] }
-```
-
-默认模块策略是 anchor SO 一定纳入、App SO/匿名段 on-demand 纳入、系统/运行时/trace 工具自身硬排除，常见第三方基础库如 `libmmkv*`、`libprotobuf*`、`libfbjni*`、`libcurl*`、`libcrypto.so`、`libssl.so`、`libc++_shared.so` 默认不 on-demand 纳入。需要覆盖时用：
-
-```json
-"trace_modules": ["libmmkv2.so"],
-"exclude_modules": ["libnoise.so"]
-```
-
-优先级是：硬排除和 `exclude_modules` > `trace_modules` > 默认第三方排除 > on-demand 分类。
-
-`multi_thread_trace=true` 会让多个线程命中同一目标时各自创建独立 QBDI VM 和 `_t<tid>` trace 文件；它不排队、不改变 App 调度，但文件会更多更大。
+默认模块策略是 anchor SO 一定纳入、App SO/匿名段 on-demand 纳入、系统/运行时/trace 工具自身硬排除，常见第三方基础库如 `libmmkv*`、`libprotobuf*`、`libfbjni*`、`libcurl*`、`libcrypto.so`、`libssl.so`、`libc++_shared.so` 默认不 on-demand 纳入。当前引擎 **不接受** `options.trace_modules` / `options.exclude_modules`（写了会 `unsupported config key`）。地址段排除只用 `exclude_ranges`：
 
 ```json
 "exclude_ranges": [
@@ -266,7 +261,9 @@ JNI 参数通常：`x0=JNIEnv*`，`x1=this/jclass`，业务参数从 `x2` 开始
 ]
 ```
 
-新样本不要一开始乱排除；先跑通最小配置，再按 trace 噪音和体积加。
+`options.multi_thread_trace` 必须保持 `false`。写成 `true` 会 `fail_config`。子线程 trace 用 `reflection_thread_hook: true`。多 target / 多 session 在隔壁 `features/multitarget-concurrency` 分支，不在当前 kit 引擎。
+
+新样本不要一开始乱排除；先跑通最小配置，再按 trace 噪音和体积加 `exclude_ranges`。
 
 ## 8. Shopee 被动监听 + 主动调用模式
 
@@ -355,24 +352,102 @@ xfq clean --traces
 
 不会清设备 `/sdcard`、不会清 `/data/data/<package>`、不会 `pm clear`。
 
-长 trace 很容易在 `examples/*/xfqtrace_logs/` 下累积大量文件，建议用户定期执行 `xfq clean --traces -y`；确认旧 kit 版本不再需要时再执行 `xfq clean --all-versions -y`。
+长 trace 很容易在 `examples/*/xfqtrace_logs/` 下累积大量文件，建议用户定期执行 `xfq clean --traces -y`；确认旧 kit 版本不再需要时再执行 `xfq uninstall --all-unused -y`。
 
 ```bash
-xfq clean --all-versions   # 删除旧 kit 版本，保留当前版本
-xfq clean --version <v>    # 删除指定版本
+xfq uninstall --all-unused   # 删除旧 kit 版本，保留当前版本
+xfq uninstall <v>            # 删除指定版本
 ```
 
-## 12. 反馈给用户/作者时要带这些
+## 12. 样本跑不通时，怎么打包反馈给作者
+
+用户样本跑不通、你改配置仍分不清、或用户明确要发给作者时，按这个顺序做。不要只说「没触发 / 崩溃」。
+
+必须能分清：SO 没加载、已 `armed` 但业务没走、地址错、`hook_format` 错、检测崩溃、环境不干净，还是 trace 其实在正常跑。分类口径用第 10 节那四类。
+
+### 12.1 先收这三样，缺一样先问用户
+
+1. **APK**
+   包名、版本、来源（商店 / 用户本地路径）。能拿到 APK 就复制进待发目录，不要让作者猜是哪一版。lite kit 不内置业务 APK。
+
+2. **recipe**
+   优先 `examples/<package>/recipe.json`。没有 recipe 就贴 `半自动化trace.js` 顶部 `CONFIG` 的关键段：`target`、`options.inline_hook_backend`、`plt_hook_backend`、`filter`、`hook_format`、`dlopen_watch_hooks`、`reflection_thread_hook`。不要整份大 JS。
+
+3. **完整命令**
+   实际跑过的那一条，包含 `--serial`、`--inject-backend`、`--recipe` / `--script`、`--clear-logs`、`--bypass`（仅 frida-server）。不要事后凭记忆改写。
+
+### 12.2 再收日志，不要整份巨型 trace
+
+从本次 `trace_dir`（一般是 `<kit-root>/examples/<package>/xfqtrace_logs/<N>/`）拿走：
+
+| 文件 | 为什么要 |
+| --- | --- |
+| `logcat.txt` | 主证据。至少要有 `xfqtrace target` / `armed` / `trace begin` / `trace completed` / `Fatal signal` 附近。 |
+| `crash_summary.txt`、`*.crash.txt` | 有崩溃就带。 |
+| `xfinject.log` | 默认后端的注入过程。 |
+| `hide_kmsg.txt` | 用了 hide/KPM 再带。 |
+
+`.log` / `.log.lz4` 只带**失败那一轮、体积小的**；动辄几百 MB 的 lz4 不要塞进反馈包。大文件只写路径和大小，让作者需要时再要。
+
+同时写清：设备 serial、Android 版本、本次是否 `pm clear` / 是否登录 / 是否首启。
+
+### 12.3 你先分析大概原因，再打包
+
+先自己下结论，再发给作者。结论必须选第 10 节之一，并写已试过什么：
 
 ```text
-package: <包名和版本>
-backend: xfinject | frida-server
-command: <完整命令>
-target: libxxx.so!0x偏移
-recipe/js: <recipe.json 或 CONFIG 关键片段>
-steps: <触发步骤，是否登录/清缓存/首启>
-logs: <logcat.txt 关键段或路径>
-trace_dir: <本地输出目录>
+category: App自身 | 环境不干净 | Frida检测 | 工具/配置
+guess: <一两句，对应 logcat 里哪一行>
+tried: <改过的 offset/filter/backend/清环境，结果是什么>
+not_sure: <还缺什么，例如没 APK、没触发步骤>
 ```
 
-不要只说“没触发/崩溃”。必须能区分：SO 没加载、已 arm 但业务没走、地址错、hook_format 错、检测崩溃、还是 trace 正在正常跑。
+常见对照：
+
+- 裸 `monkey` 都打不开 → App 自身，先别怪注入。
+- 无 `xfqtrace armed` → 注入/配置没到引擎。
+- 有 `armed` 无 `trace begin` → 业务没走、地址错、filter 太严、进程不对。
+- 长时间只有 `flush #...` → 可能仍在跑，不要当失败。
+- 只在 `frida-server` 崩、xfinject 正常 → 按 Frida 检测，不要写成引擎坏了。
+
+### 12.4 打成一个目录交给用户发给作者
+
+在临时目录组包，不要把整个 kit、不要把 `xfq clean` 会清掉的历史 `xfqtrace_logs` 全塞进去：
+
+```text
+xfqtrace-feedback-<package>-<YYYYMMDD>/
+  README.txt          # 下面这份清单 + guess
+  app.apk             # 有就放；没有就写清包名/版本/哪里下的
+  recipe.json         # 或 config-snippet.txt
+  command.txt         # 完整命令
+  logs/
+    logcat.txt
+    crash_summary.txt # 有才放
+    xfinject.log      # 有才放
+```
+
+`README.txt` 模板：
+
+```text
+package: <包名 / 版本 / APK 来源>
+backend: xfinject | frida-server
+command: <完整命令>
+target: libxxx.so!0x偏移  或  libxxx.so!<symbol>
+sig: <可选，JNI/RegisterNatives 签名>
+recipe/js: recipe.json 或 CONFIG 关键段
+steps: <触发步骤；是否登录/清缓存/首启>
+device: <serial> <Android 版本>
+logs: logs/logcat.txt ...
+trace_dir: <本地输出目录，大 lz4 只写路径>
+category: <四类之一>
+guess: <大概原因>
+tried: <已试过>
+```
+
+然后：
+
+```bash
+zip -r xfqtrace-feedback-<package>-<YYYYMMDD>.zip xfqtrace-feedback-<package>-<YYYYMMDD>
+```
+
+把 zip 交给用户，由用户发给作者。不要替用户公开上传 APK，不要把密码、superkey、星球下载地址写进包里。
