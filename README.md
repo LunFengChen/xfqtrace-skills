@@ -12,12 +12,15 @@ pipx install xfqtrace-skills
 
 ```bash
 # xfqtrace-kit zip 和密码请进入 x1a0f3n9 知识星球自取，公开 pip 包不内置私有 kit
-xfq init ./xfqtrace-kit-<version>.zip -p <password>
+xfq install ./xfqtrace-kit-<version>.zip -p <password>
 # Windows 如果不想把 kit 放 C 盘，可以指定:
-# xfq init ./xfqtrace-kit-<version>.zip -p <password> --dir D:\xfqtrace
+# xfq install ./xfqtrace-kit-<version>.zip -p <password> --dir D:\xfqtrace
+xfq versions
 xfq doctor --serial <device-serial>
 xfq run test --serial <device-serial>                # 默认 xfinject；lite kit 需要设备已预装 com.shopee.vn
 ```
+
+`xfq init` 仍可用，等同于 `xfq install`。
 
 可选：
 
@@ -30,29 +33,35 @@ xfq run test --serial <device-serial> --inject-backend frida-server
 
 | 命令 | 作用 |
 | --- | --- |
-| `xfq paths` | 查看 kit 安装目录、配置文件路径 |
-| `xfq doctor --serial <device>` | 只检查环境，不做清理 |
+| `xfq install <zip>` | 安装 kit zip，并设为当前版本（`init` 是别名；`--no-use` 只装不切换） |
+| `xfq versions` | 列出已安装 kit，当前版本前标 `*` |
+| `xfq global <version>` | 切换当前 kit（`use` 是别名） |
+| `xfq prefix` | 打印当前 kit 根目录 |
+| `xfq which lz4` | 从当前 kit/bin，再 PATH，解析工具 |
+| `xfq paths` | 查看 kit 安装目录、version 文件、配置路径 |
+| `xfq doctor --serial <device>` | 检查环境（可选 `--install-kpm`）；不做 trace 清理 |
 | `xfq doctor --serial <device> --install-kpm --kpm-superkey <key>` | 检查并按需将 kit/bin/xfqtrace-hide.kpm 推送到 /sdcard/Download 后加载；旧 kit 回退 xfvmahide.kpm |
 | `xfq run test --serial <device> --dry-run` | 用当前真实 kit 检查将执行的命令；lite kit 不含 APK，Shopee 需预装 |
+| `xfq exec -- python 全自动化trace.py ...` | 在 kit 根目录执行命令，并把 kit/bin 放到 PATH 最前 |
 | `xfq clean --traces -y` | 清理本机 kit/examples 下的 trace/logcat 产物 |
-| `xfq clean --all-versions -y` | 删除非当前版本的旧 kit |
-| 建议定期清理 | 长 trace 会持续占用空间，定期执行 `xfq clean --traces -y`；确认不需要旧版时再执行 `xfq clean --all-versions -y` |
+| `xfq uninstall <version>` | 删除指定 kit；`uninstall --all-unused` 删除非当前版本 |
 | `xfq update` | 更新 xfqtrace-skills 包并刷新技能 |
 | `xfq skill install --target both --force` | 安装/刷新技能 |
 
 ## 安装目录
 
-kit 安装在用户数据目录。Linux/macOS 默认走 XDG 风格目录，Windows 默认走 `%LOCALAPPDATA%`。具体以 `xfq paths` 实际输出为准。
+kit 安装在用户数据目录。Linux/macOS 默认走 XDG 风格目录，Windows 默认走 `%LOCALAPPDATA%`。具体以 `xfq paths` 实际输出为准。当前版本写在 `$XFQTRACE_HOME/version` 里一行版本名，可用 `XFQ_VERSION` 临时覆盖。
 
 ```bash
-$HOME/.local/share/xfqtrace/versions/<version>/   # Linux/macOS
-%LOCALAPPDATA%/xfqtrace/versions/<version>/        # Windows
+$HOME/.local/share/xfqtrace/version                 # 当前版本名
+$HOME/.local/share/xfqtrace/versions/<version>/     # Linux/macOS kit 根（内含 manifest.json）
+%LOCALAPPDATA%/xfqtrace/versions/<version>/         # Windows
 ```
 
 Windows 想改到 D 盘：
 
 ```powershell
-xfq init .\xfqtrace-kit-<version>.zip -p <password> --dir D:\xfqtrace
+xfq install .\xfqtrace-kit-<version>.zip -p <password> --dir D:\xfqtrace
 ```
 
 技能目录不受 `--dir` 影响，仍然是用户目录下的 `.codex/skills` / `.claude/skills`。
@@ -92,12 +101,7 @@ adb -s <device-serial> logcat -v threadtime -s xfQTrace
 
 ## 更新
 
-`xfq` 默认会检查 `xfqtrace-skills` 更新。检测到 CLI / skill 有新版本时，会提示输入 `y/n`：
-
-- 输入 `y`：自动更新本地 pip 包，并刷新 Codex / Claude 已安装技能。
-- 输入 `n`：跳过本次更新。
-
-也可以手动执行：
+其它 `xfq` 命令不再联网弹更新确认。检查更新用 `xfq version`（可用 `xfq set auto-update-check off` 关掉默认检查）或手动：
 
 ```bash
 xfq update
@@ -114,7 +118,7 @@ xfq version
 发布私有 kit 新版本时，公开 pip 包仍不包含 kit、APK、辅助脚本或密码。用户流程是先从知识星球下载 zip，再安装/覆盖当前 kit：
 
 ```bash
-xfq init ./xfqtrace-kit-2.2.zip -p <password> --force
+xfq install ./xfqtrace-kit-2.2.zip -p <password> --force
 xfq doctor --serial <device-serial>
 xfq run test --serial <device-serial> --dry-run
 ```
@@ -123,7 +127,7 @@ xfq run test --serial <device-serial> --dry-run
 
 ## kit/bin 工具检查
 
-`xfq init` 会显示 `kit/bin` 里的工具状态；`xfq doctor --json` 里也有 `bundle.bundled_tools` 和 `bundle.artifact_versions`：
+`xfq install` 会显示 `kit/bin` 里的工具状态；`xfq doctor --json` 里也有 `bundle.bundled_tools` 和 `bundle.artifact_versions`：
 
 - 必须：`libxfqtrace.so`、`xfinjectd`
 - 建议：`lz4`、`lz4.exe`、`pidcat`、`pidcat.exe`、`7z`、`7z.exe`

@@ -4,7 +4,6 @@ import importlib.metadata
 import json
 import re
 import shlex
-import shutil
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
@@ -12,7 +11,7 @@ import os
 from typing import Any
 
 from . import __version__
-from .bundle import Bundle, XfqError, bundle_tool_status, default_sample_entry, load_active_bundle, list_versions, validate_bundle_root
+from .bundle import Bundle, XfqError, bundle_tool_status, default_sample_entry, load_active_bundle, list_versions, resolve_host_tool, validate_bundle_root
 from .skill_install import skill_status
 from .update_check import fetch_channel, newer
 
@@ -367,7 +366,7 @@ def _detect_local_bundle() -> Bundle | None:
     """Detect a kit from current working directory or its parents.
 
     This makes `xfq doctor` useful when the user is already inside an
-    extracted xfqtrace-kit repo but has not run `xfq init` yet.
+    extracted xfqtrace-kit repo but has not run `xfq install` yet.
     """
     cwd = Path.cwd().resolve()
     for cand in [cwd, *cwd.parents]:
@@ -389,7 +388,7 @@ def bundle_summary(bundle: Bundle | None, *, resolve_remote_versions: bool = Fal
     if bundle is None:
         return {
             "installed": False,
-            "problem": "xfqtrace-kit not initialized; run xfq init <zip> -p <password>",
+            "problem": "xfqtrace-kit not initialized; run xfq install <zip> -p <password>",
             "source": None,
         }
     tools = bundle_tool_status(bundle)
@@ -436,10 +435,14 @@ def doctor(
     except XfqError:
         bundle = _detect_local_bundle()
 
-    adb_path = shutil.which("adb")
-    lz4_path = shutil.which("lz4")
-    pidcat_path = shutil.which("pidcat") or shutil.which("pidcat.exe")
-    seven_zip_path = shutil.which("7z") or shutil.which("7z.exe")
+    adb_info = resolve_host_tool("adb", bundle)
+    lz4_info = resolve_host_tool("lz4", bundle)
+    pidcat_info = resolve_host_tool("pidcat", bundle)
+    seven_zip_info = resolve_host_tool("7z", bundle)
+    adb_path = adb_info.get("path")
+    lz4_path = lz4_info.get("path")
+    pidcat_path = pidcat_info.get("path")
+    seven_zip_path = seven_zip_info.get("path")
     frida_py = _dist_version("frida")
     frida_tools = _dist_version("frida-tools")
     result: dict[str, Any] = {
@@ -450,12 +453,16 @@ def doctor(
             "python_frida": frida_py,
             "frida_tools": frida_tools,
             "adb": adb_path,
+            "adb_source": adb_info.get("source"),
             "adb_version": _tool_version(adb_path, "adb"),
             "lz4_path": lz4_path,
+            "lz4_source": lz4_info.get("source"),
             "lz4_version": _tool_version(lz4_path, "lz4"),
             "pidcat_path": pidcat_path,
+            "pidcat_source": pidcat_info.get("source"),
             "pidcat_version": _tool_version(pidcat_path, "pidcat"),
             "7z_path": seven_zip_path,
+            "7z_source": seven_zip_info.get("source"),
             "7z_version": _tool_version(seven_zip_path, "7z"),
         },
         "backend_notes": {
@@ -529,6 +536,11 @@ def print_human_doctor(result: dict[str, Any]) -> str:
     lines: list[str] = []
     lines.append("═" * 54)
     lines.append(f"  xfqtrace-skills  version={display_plain_version(result.get('xfq_cli_version'))}")
+    installed = result.get("installed_versions") or []
+    if installed:
+        current = (result.get("bundle") or {}).get("bundle_version")
+        shown = ", ".join(f"{name}*" if name == current else name for name in installed)
+        lines.append(f"  kits             {shown}")
     lines.append("─" * 54)
 
     def yn(ok: bool) -> str:
@@ -634,7 +646,7 @@ def print_human_doctor(result: dict[str, Any]) -> str:
         if bundle.get("missing_recommended"):
             lines.append(f"           缺可选: {', '.join(bundle['missing_recommended'])}")
         if bundle.get("source") == "local":
-            lines.append("           (local repo, 未 xfq init)")
+            lines.append("           (local repo, 未 xfq install)")
     else:
         lines.append(f"  xfqtrace-kit  [red]未安装[/red]")
 
@@ -655,16 +667,17 @@ def print_human_doctor(result: dict[str, Any]) -> str:
 
     lines.append("─" * 54)
     tools = result.get("tools", {})
-    def tool_row(name: str, path_key: str, version_key: str) -> str:
+    def tool_row(name: str, path_key: str, version_key: str, source_key: str) -> str:
         exists = bool(tools.get(path_key))
         version = tools.get(version_key) or "unknown"
-        return f"           {name:<6} version={version:<8} status={yn(exists)}"
+        source = tools.get(source_key) or "-"
+        return f"           {name:<6} version={version:<8} status={yn(exists)}  source={source}"
 
     lines.append("  tools")
-    lines.append(tool_row("adb", "adb", "adb_version"))
-    lines.append(tool_row("lz4", "lz4_path", "lz4_version"))
-    lines.append(tool_row("pidcat", "pidcat_path", "pidcat_version"))
-    lines.append(tool_row("7z", "7z_path", "7z_version"))
+    lines.append(tool_row("adb", "adb", "adb_version", "adb_source"))
+    lines.append(tool_row("lz4", "lz4_path", "lz4_version", "lz4_source"))
+    lines.append(tool_row("pidcat", "pidcat_path", "pidcat_version", "pidcat_source"))
+    lines.append(tool_row("7z", "7z_path", "7z_version", "7z_source"))
     lines.append("─" * 54)
     lines.append("  frida")
     frida_value = tools.get('python_frida') or 'missing (optional for xfinject; install if using frida-server backend)'

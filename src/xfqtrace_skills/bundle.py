@@ -12,11 +12,15 @@ from typing import Any
 
 import pyzipper
 
-from .paths import active_root, ensure_base_dirs, set_active_bundle, versions_dir
-
-
-class XfqError(RuntimeError):
-    pass
+from .paths import (
+    XfqError,
+    active_root,
+    clear_global_version,
+    ensure_base_dirs,
+    selected_version,
+    set_global_version,
+    versions_dir,
+)
 
 
 @dataclass(frozen=True)
@@ -79,7 +83,6 @@ class Bundle:
             return _first_existing([self.bin_dir / "7z.exe", self.bin_dir / "7z"])
         return _first_existing([self.bin_dir / "7z", self.bin_dir / "7z.exe"])
 
-
     @property
     def default_test(self) -> str:
         return str(self.manifest.get("default_test", "com.shopee.vn"))
@@ -115,11 +118,14 @@ def load_manifest(root: Path) -> dict[str, Any]:
 def load_active_bundle() -> Bundle:
     root = active_root()
     if not root:
-        raise XfqError("尚未初始化 xfqtrace-kit，请先运行: xfq init <xfqtrace-kit.zip>")
-    return Bundle(root=root, manifest=load_manifest(root))
+        raise XfqError("尚未初始化 xfqtrace-kit，请先运行: xfq install <xfqtrace-kit.zip>")
+    ver, source = selected_version()
+    if ver and not root.is_dir():
+        raise XfqError(f"bundle version not installed: {ver} (set by {source})")
+    return validate_bundle_root(root)
 
 
-def validate_bundle_root(root: Path) -> Bundle:
+def validate_bundle_root(root: Path, *, require_default_sample: bool = False) -> Bundle:
     manifest = load_manifest(root)
     version = str(manifest.get("bundle_version") or "").strip()
     if not version:
@@ -131,11 +137,36 @@ def validate_bundle_root(root: Path) -> Bundle:
         bundle.entry,
     ]
     missing = [str(p.relative_to(root)) for p in required if not p.exists()]
-    if default_sample_entry(bundle) is None:
+    if require_default_sample and default_sample_entry(bundle) is None:
         missing.append(f"examples/{bundle.default_test}/recipe.json 或 半自动化trace.js")
     if missing:
         raise XfqError("kit 缺少必要文件: " + ", ".join(missing))
     return bundle
+
+
+def kit_tool_candidates(name: str, bundle: Bundle) -> list[Path]:
+    base = Path(name).name
+    if platform.system().lower() == "windows":
+        ordered = [bundle.bin_dir / f"{base}.exe", bundle.bin_dir / base]
+        if base.lower().endswith(".exe"):
+            ordered = [bundle.bin_dir / base, bundle.bin_dir / base[:-4]]
+        return ordered
+    return [bundle.bin_dir / base, bundle.bin_dir / f"{base}.exe"]
+
+
+def resolve_host_tool(name: str, bundle: Bundle | None = None) -> dict[str, Any]:
+    """Resolve a host tool from the active kit bin, then PATH."""
+    base = Path(name).name
+    if bundle:
+        for path in kit_tool_candidates(base, bundle):
+            if path.exists():
+                return {"name": base, "path": str(path), "source": "kit", "exists": True}
+    which = shutil.which(base)
+    if which is None and not base.lower().endswith(".exe"):
+        which = shutil.which(f"{base}.exe")
+    if which:
+        return {"name": base, "path": which, "source": "path", "exists": True}
+    return {"name": base, "path": None, "source": None, "exists": False}
 
 
 def bundle_tool_status(bundle: Bundle) -> dict[str, Any]:
@@ -169,27 +200,18 @@ def bundle_tool_status(bundle: Bundle) -> dict[str, Any]:
 
 
 def chmod_bundle_tools(bundle: Bundle) -> None:
-    """Make installed kit tools executable on Unix-like systems.
-
-    On Windows chmod is harmless but not meaningful; ignore failures because zip
-    extraction may land on filesystems that do not support POSIX mode bits.
-    """
-    for path in [
-        bundle.bin_dir / "libxfqtrace.so",
-        bundle.bin_dir / "lz4",
-        bundle.bin_dir / "lz4.exe",
-        bundle.bin_dir / "pidcat",
-        bundle.bin_dir / "pidcat.exe",
-        bundle.bin_dir / "7z",
-        bundle.bin_dir / "7z.exe",
-        bundle.bin_dir / "xfqtrace-hide.kpm",
-        bundle.bin_dir / "xfvmahide.kpm",
-        bundle.bin_dir / "xfinjectd",
-    ]:
+    """Make installed kit executables runnable on Unix-like systems."""
+    for name in ("lz4", "lz4.exe", "pidcat", "pidcat.exe", "7z", "7z.exe", "xfinjectd"):
+        path = bundle.bin_dir / name
         if not path.exists():
             continue
         try:
             path.chmod(path.stat().st_mode | 0o755)
+        except OSError:
+            pass
+    if bundle.entry.exists():
+        try:
+            bundle.entry.chmod(bundle.entry.stat().st_mode | 0o755)
         except OSError:
             pass
 
@@ -202,14 +224,38 @@ def _zip_password(password: str | None) -> bytes | None:
     return password.encode("utf-8")
 
 
+def _safe_zip_target(dest: Path, member_name: str) -> Path:
+    name = member_name.replace("\\", "/")
+    if name.startswith("/") or name.startswith("../") or "/../" in f"/{name}/":
+        raise XfqError(f"zip 包含非法路径: {member_name}")
+    parts = Path(name).parts
+    if parts and (parts[0] in {"..", "/"} or (len(parts[0]) == 2 and parts[0][1] == ":")):
+        raise XfqError(f"zip 包含非法路径: {member_name}")
+    dest = dest.resolve()
+    target = (dest / name).resolve()
+    try:
+        target.relative_to(dest)
+    except ValueError as exc:
+        raise XfqError(f"zip 包含非法路径: {member_name}") from exc
+    return target
+
+
+def _extract_all_safe(zf: zipfile.ZipFile, dest: Path) -> None:
+    for info in zf.infolist():
+        _safe_zip_target(dest, info.filename)
+        zf.extract(info, dest)
+
+
 def _extract_zip(zip_path: Path, dest: Path, password: bytes | None) -> None:
     # pyzipper supports AES and ZipCrypto.  Fall back to stdlib for plain zips.
     try:
         with pyzipper.AESZipFile(zip_path) as zf:
             if password:
                 zf.pwd = password
-            zf.extractall(dest)
+            _extract_all_safe(zf, dest)
         return
+    except XfqError:
+        raise
     except RuntimeError as exc:
         raise XfqError(f"解压失败，可能是密码错误: {exc}") from exc
     except Exception:
@@ -217,7 +263,9 @@ def _extract_zip(zip_path: Path, dest: Path, password: bytes | None) -> None:
             raise
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            zf.extractall(dest)
+            _extract_all_safe(zf, dest)
+    except XfqError:
+        raise
     except RuntimeError as exc:
         raise XfqError(f"解压失败，可能是密码错误: {exc}") from exc
 
@@ -243,7 +291,6 @@ def _ensure_script_compat_links(bundle_root: Path) -> None:
     links = {
         scripts / "bin": Path("../bin"),
         scripts / "helpers": Path("../helpers"),
-        scripts / "scripts": Path("."),
     }
     for link, target in links.items():
         if link.exists() or link.is_symlink():
@@ -251,12 +298,17 @@ def _ensure_script_compat_links(bundle_root: Path) -> None:
         try:
             link.symlink_to(target, target_is_directory=True)
         except OSError:
-            # Fallback for Windows/restricted FS: copy minimal directories.
             if link.name == "bin" and (bundle_root / "bin").exists():
                 shutil.copytree(bundle_root / "bin", link)
 
 
-def install_bundle(zip_file: str | Path, password: str | None = None, force: bool = False) -> Bundle:
+def install_bundle(
+    zip_file: str | Path,
+    password: str | None = None,
+    force: bool = False,
+    *,
+    activate: bool = True,
+) -> Bundle:
     zip_path = Path(zip_file).expanduser().resolve()
     if not zip_path.exists():
         raise XfqError(f"zip not found: {zip_path}")
@@ -277,7 +329,8 @@ def install_bundle(zip_file: str | Path, password: str | None = None, force: boo
     _ensure_script_compat_links(target)
     installed = validate_bundle_root(target)
     chmod_bundle_tools(installed)
-    set_active_bundle(installed.version, target)
+    if activate:
+        set_global_version(installed.version)
     return installed
 
 
@@ -285,7 +338,11 @@ def list_versions() -> list[str]:
     root = versions_dir()
     if not root.exists():
         return []
-    return sorted(p.name for p in root.iterdir() if p.is_dir())
+    names: list[str] = []
+    for path in sorted(root.iterdir()):
+        if path.is_dir() and (path / "manifest.json").exists():
+            names.append(path.name)
+    return names
 
 
 def use_version(version: str) -> Bundle:
@@ -293,5 +350,26 @@ def use_version(version: str) -> Bundle:
     if not root.exists():
         raise XfqError(f"bundle version not installed: {version}")
     bundle = validate_bundle_root(root)
-    set_active_bundle(bundle.version, root)
+    set_global_version(bundle.version)
     return bundle
+
+
+def uninstall_version(version: str) -> None:
+    root = versions_dir() / version
+    if not root.exists():
+        raise XfqError(f"bundle version not installed: {version}")
+    shutil.rmtree(root)
+    current, source = selected_version()
+    if source != "env" and current == version:
+        clear_global_version()
+
+
+def uninstall_unused_versions() -> list[str]:
+    current, _source = selected_version()
+    removed: list[str] = []
+    for name in list_versions():
+        if name == current:
+            continue
+        uninstall_version(name)
+        removed.append(name)
+    return removed

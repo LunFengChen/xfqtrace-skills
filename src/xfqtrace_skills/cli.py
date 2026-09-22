@@ -14,12 +14,35 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
-from .bundle import XfqError, bundle_tool_status, install_bundle, list_versions, load_active_bundle, use_version
+from .bundle import (
+    XfqError,
+    bundle_tool_status,
+    install_bundle,
+    list_versions,
+    load_active_bundle,
+    resolve_host_tool,
+    uninstall_unused_versions,
+    uninstall_version,
+    use_version,
+)
 from .doctor import doctor, print_human_doctor
-from .paths import read_config, write_config, data_root, config_dir, versions_dir, current_link, config_path, set_install_root
+from .paths import (
+    begin_install_root,
+    config_dir,
+    config_path,
+    current_link,
+    data_root,
+    end_install_root_override,
+    persist_install_root,
+    read_config,
+    selected_version,
+    version_file,
+    versions_dir,
+    write_config,
+)
 from .runner import list_recipes, run_recipe
 from .skill_install import install_skill, skill_status
-from .update_check import fetch_channel, fetch_remote_channel, newer
+from .update_check import fetch_channel, newer
 
 app = typer.Typer(name="xfq", help="xfQTrace kit 安装、运行和智能体技能工具", no_args_is_help=True)
 skill_app = typer.Typer(name="skill", help="安装/查看 Claude/Codex 技能", no_args_is_help=True)
@@ -39,12 +62,6 @@ def _truthy(value: str) -> bool | None:
     if value in {"0", "false", "no", "off", "disable", "disabled"}:
         return False
     return None
-
-
-def _auto_update_enabled() -> bool:
-    if os.environ.get("XFQ_SKIP_AUTO_UPDATE") == "1":
-        return False
-    return read_config().get("auto_update_check", True) is not False
 
 
 def _pipx_like_install() -> bool:
@@ -85,54 +102,13 @@ def _run_self_update(latest_cli: str | None, *, target: str = "both", reinstall_
     return True
 
 
-def _prompt_cli_update(latest_cli: str | None) -> None:
-    if not latest_cli:
-        return
-    if not sys.stdin.isatty():
-        err_console.print(
-            f"[yellow]xfqtrace-skills 有新版本[/yellow]: {latest_cli}，可运行 `xfq update` 更新并刷新 Codex/Claude 技能"
-        )
-        return
-    if typer.confirm(f"xfqtrace-skills 有新版本 {latest_cli}，是否现在更新并刷新 Codex/Claude 技能？", default=False):
-        _run_self_update(latest_cli, target="both", reinstall_skill=True)
-    else:
-        err_console.print("[yellow]已跳过本次 xfqtrace-skills 更新[/yellow]")
+def _fail(exc: XfqError) -> None:
+    err_console.print(f"[red]error:[/red] {exc}")
+    raise typer.Exit(1)
 
 
-def _auto_update_check() -> None:
-    if not _auto_update_enabled():
-        return
-    channel, err = fetch_remote_channel(timeout=0.8)
-    if not channel:
-        return
-    try:
-        bundle = load_active_bundle()
-        bundle_version = bundle.version
-        engine_version = str(bundle.manifest.get("engine_version") or bundle.version)
-    except XfqError:
-        bundle_version = None
-        engine_version = None
-
-    latest_cli = channel.get("cli_version")
-    if newer(latest_cli, __version__):
-        _prompt_cli_update(str(latest_cli))
-        return
-
-    latest_bundle = channel.get("latest_bundle_version")
-    latest_engine = channel.get("latest_engine_version")
-    if newer(latest_engine, engine_version) or newer(latest_bundle, bundle_version):
-        err_console.print(
-            f"[yellow]xfQTrace kit 有新版本[/yellow]: {latest_bundle or latest_engine}，请进入 x1a0f3n9 知识星球下载最新版，然后运行 `xfq init <zip> -p <password>`"
-        )
-        return
-
-
-@app.callback()
-def main(ctx: typer.Context):
-    """xfQTrace kit 安装、运行和智能体技能工具."""
-    if ctx.resilient_parsing or ctx.invoked_subcommand in {None, "set", "update"}:
-        return
-    _auto_update_check()
+def _auto_update_enabled() -> bool:
+    return read_config().get("auto_update_check", True) is not False
 
 
 @app.command(name="set")
@@ -155,21 +131,29 @@ def set_cmd(
     console.print(f"auto-update-check: {'on' if enabled else 'off'}")
 
 
-@app.command()
-def init(
+def _install_cmd(
     zip_file: Path = typer.Argument(..., help="xfqtrace-kit zip 路径"),
     password: Optional[str] = typer.Option(None, "-p", "--password", help="zip 密码"),
     install_dir: Optional[Path] = typer.Option(None, "--dir", "--install-dir", help="指定 kit 安装根目录，例如 D:\\\\xfqtrace"),
     force: bool = typer.Option(False, "--force", help="覆盖已安装的同版本 kit"),
+    no_use: bool = typer.Option(False, "--no-use", help="只安装，不切换当前版本"),
 ):
-    """安装私有 xfqtrace-kit zip 并设为当前版本。"""
+    """安装私有 xfqtrace-kit zip。默认设为当前版本。"""
+    override = False
     try:
         if install_dir is not None:
-            root = set_install_root(install_dir)
-            console.print(f"[green]✓ kit 安装根目录已设置[/green]: {root}")
-        bundle = install_bundle(zip_file, password=password, force=force)
+            root = begin_install_root(install_dir)
+            console.print(f"[green]✓ kit 安装根目录[/green]: {root}")
+            override = os.environ.get("XFQTRACE_HOME") is None
+        bundle = install_bundle(zip_file, password=password, force=force, activate=not no_use)
+        if install_dir is not None:
+            persist_install_root(install_dir)
         console.print(f"[green]✓ xfqtrace-kit {bundle.version} 已安装[/green]")
         console.print(f"   kit 路径: {bundle.root}")
+        if no_use:
+            console.print("   未切换当前版本（--no-use）。切换: xfq global " + bundle.version)
+        else:
+            console.print(f"   当前版本: {bundle.version}")
         console.print("   私有 kit zip / 密码请以 x1a0f3n9 知识星球发布为准；公开 xfqtrace-skills 包不包含私有 payload。")
         tools = bundle_tool_status(bundle)
         console.print("   bin 工具检查:")
@@ -178,16 +162,31 @@ def init(
             console.print(f"     {status} {name}: {item.get('path') or '<not found>'}")
         console.print("   接下来: xfq doctor --serial <device>；如设备已装 com.shopee.vn，可运行 xfq run test --serial <device>")
     except XfqError as exc:
-        err_console.print(f"[red]error:[/red] {exc}")
-        raise typer.Exit(1)
+        _fail(exc)
+    finally:
+        if override:
+            end_install_root_override()
+
+
+app.command("install", help="安装私有 xfqtrace-kit zip 并默认设为当前版本")(_install_cmd)
+app.command("init", help="install 的别名")(_install_cmd)
 
 
 @app.command()
 def paths(json_output: bool = typer.Option(False, "--json", help="输出 JSON")):
     """查看 xfq/xfqtrace 数据目录和配置目录。"""
+    ver, source = selected_version()
+    try:
+        bundle_root = str(load_active_bundle().root)
+    except XfqError:
+        bundle_root = None
     obj = {
         "data_root": str(data_root()),
         "versions_dir": str(versions_dir()),
+        "version_file": str(version_file()),
+        "selected_version": ver,
+        "selected_source": source,
+        "active_root": bundle_root,
         "current_link": str(current_link()),
         "config_dir": str(config_dir()),
         "config_path": str(config_path()),
@@ -199,76 +198,194 @@ def paths(json_output: bool = typer.Option(False, "--json", help="输出 JSON"))
     console.print("[bold]xfQTrace 路径[/bold]")
     console.print(f"  data_root:     {data_root()}")
     console.print(f"    versions:    {versions_dir()}")
+    console.print(f"    version:     {version_file()}  ({ver or '<unset>'}, source={source})")
     console.print(f"    current:     {current_link()}")
+    console.print(f"    active_root: {bundle_root or '<not installed>'}")
     console.print(f"  config_dir:    {config_dir()}")
     console.print(f"  config_file:   {config_path()}")
     console.print(f"  home:          {Path.home()}")
     console.print()
-    console.print("  这些路径可以通过 XFQTRACE_HOME/XFQ_CONFIG_HOME 环境变量覆盖。")
-    console.print("  Windows 如需把 kit 放到 D 盘，可用: xfq init <zip> --dir D:\\\\xfqtrace")
-    console.print("  doctor 只检查环境；清理本地 trace/旧 kit 请用 xfq clean。")
+    console.print("  根目录优先级: XFQTRACE_HOME > config install_root > 平台默认。")
+    console.print("  当前 kit 优先级: XFQ_VERSION > $XFQTRACE_HOME/version > 旧 config/current 迁移。")
+    console.print("  Windows 如需把 kit 放到 D 盘，可用: xfq install <zip> --dir D:\\\\xfqtrace")
+    console.print("  doctor 只检查环境；清理本地 trace 请用 xfq clean --traces；删除旧 kit 请用 xfq uninstall。")
+
+
+@app.command()
+def versions(json_output: bool = typer.Option(False, "--json", help="输出 JSON")):
+    """列出已安装 kit 版本，当前版本前标 *。"""
+    installed = list_versions()
+    ver, source = selected_version()
+    obj = {
+        "installed": installed,
+        "current": ver,
+        "source": source,
+    }
+    if json_output:
+        _print_json(obj)
+        return
+    if not installed:
+        console.print("没有已安装的 kit。先运行: xfq install <xfqtrace-kit.zip>")
+        return
+    for name in installed:
+        mark = "*" if name == ver else " "
+        extra = f"  (set by {source})" if name == ver else ""
+        console.print(f"{mark} {name}{extra}")
+    if ver and ver not in installed:
+        console.print(f"[yellow]selected {ver} (set by {source}) is not installed[/yellow]")
+
+
+def _global_cmd(version: str = typer.Argument(..., help="已安装 kit 版本")):
+    """切换当前 xfqtrace-kit 版本（写入 $XFQTRACE_HOME/version）。"""
+    try:
+        bundle = use_version(version)
+        console.print(f"[green]Current kit -> {bundle.version}[/green]")
+        if os.environ.get("XFQ_VERSION", "").strip():
+            console.print("[yellow]XFQ_VERSION 已设置，当前进程仍会使用该环境变量[/yellow]")
+    except XfqError as exc:
+        _fail(exc)
+
+
+app.command("global", help="切换当前 kit 版本")(_global_cmd)
+app.command("use", help="global 的别名")(_global_cmd)
+
+
+@app.command()
+def uninstall(
+    version: Optional[str] = typer.Argument(None, help="要删除的已安装 kit 版本"),
+    all_unused: bool = typer.Option(False, "--all-unused", help="删除除当前版本外的全部 kit"),
+    yes: bool = typer.Option(False, "-y", "--yes", help="不询问确认"),
+):
+    """删除已安装的 kit 版本。"""
+    try:
+        if all_unused:
+            targets = [name for name in list_versions() if name != selected_version()[0]]
+            if not targets:
+                console.print("[green]没有可删除的旧版本[/green]")
+                return
+            if not yes and not typer.confirm(f"删除以下版本: {', '.join(targets)}?", default=False):
+                console.print("已取消")
+                return
+            removed = uninstall_unused_versions()
+            for name in removed:
+                console.print(f"  [yellow]removed:[/yellow] {name}")
+            return
+        if not version:
+            err_console.print("[red]error:[/red] 指定版本，或使用 --all-unused。查看: xfq versions")
+            raise typer.Exit(1)
+        if not yes and not typer.confirm(f"删除版本 {version}?", default=False):
+            console.print("已取消")
+            return
+        uninstall_version(version)
+        console.print(f"  [yellow]removed:[/yellow] {version}")
+    except XfqError as exc:
+        _fail(exc)
+
+
+@app.command()
+def prefix(json_output: bool = typer.Option(False, "--json", help="输出 JSON")):
+    """打印当前 kit 根目录。"""
+    try:
+        bundle = load_active_bundle()
+    except XfqError as exc:
+        _fail(exc)
+        return
+    if json_output:
+        _print_json({"root": str(bundle.root), "version": bundle.version})
+        return
+    console.print(str(bundle.root))
+
+
+@app.command(name="which")
+def which_cmd(name: str = typer.Argument(..., help="工具名，例如 lz4 / xfinjectd / libxfqtrace.so")):
+    """从当前 kit/bin 再 PATH 解析工具路径。"""
+    try:
+        bundle = load_active_bundle()
+    except XfqError:
+        bundle = None
+    info = resolve_host_tool(name, bundle)
+    if not info.get("exists"):
+        err_console.print(f"[red]not found:[/red] {name}")
+        raise typer.Exit(1)
+    console.print(info["path"])
+
+
+@app.command(name="exec", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def exec_cmd(
+    ctx: typer.Context,
+):
+    """在当前 kit 根目录执行命令，并把 kit/bin 放到 PATH 最前。"""
+    args = list(ctx.args)
+    if not args:
+        err_console.print("[red]error:[/red] xfq exec 需要命令，例如: xfq exec -- python 全自动化trace.py -p <pkg>")
+        raise typer.Exit(1)
+    try:
+        bundle = load_active_bundle()
+    except XfqError as exc:
+        _fail(exc)
+        return
+    env = os.environ.copy()
+    env["PATH"] = str(bundle.bin_dir) + os.pathsep + env.get("PATH", "")
+    env["XFQTRACE_KIT_ROOT"] = str(bundle.root)
+    raise typer.Exit(subprocess.call(args, cwd=str(bundle.root), env=env))
 
 
 @app.command()
 def clean(
-    version: Optional[str] = typer.Option(None, "--version", help="删除指定已安装 kit 版本"),
-    all_versions: bool = typer.Option(False, "--all-versions", help="删除所有旧 kit 版本（保留当前版本）"),
+    version: Optional[str] = typer.Option(None, "--version", help="已废弃，改用 xfq uninstall <version>"),
+    all_versions: bool = typer.Option(False, "--all-versions", help="已废弃，改用 xfq uninstall --all-unused"),
     traces: bool = typer.Option(False, "--traces", help="清理 kit/examples 下的本地 trace 日志目录"),
     yes: bool = typer.Option(False, "-y", "--yes", help="不询问确认"),
 ):
-    """清理本地 xfq trace 产物和已安装 kit 版本。"""
-    v_dir = versions_dir()
-    if version and not (v_dir / version).exists():
-        err_console.print(f"[red]版本未安装: {version}[/red]")
-        raise typer.Exit(1)
-
-    if traces:
+    """清理本地 xfq trace 产物。删除 kit 版本请用 xfq uninstall。"""
+    if version or all_versions:
+        console.print(
+            "[yellow]xfq clean --version / --all-versions 已改到 xfq uninstall；这次仍按旧语义执行。[/yellow]"
+        )
         try:
-            bundle = load_active_bundle()
-        except XfqError:
-            bundle = None
-        if bundle and bundle.examples_dir.exists():
-            found = 0
-            for child in sorted(bundle.examples_dir.iterdir()):
-                logs_dir = child / "xfqtrace_logs"
-                if logs_dir.exists() and logs_dir.is_dir():
-                    if not yes:
-                        if typer.confirm(f"清除 {logs_dir} 下的所有 trace 日志?", default=False):
-                            shutil.rmtree(logs_dir)
-                            console.print(f"  [yellow]cleaned:[/yellow] {logs_dir}")
-                            found += 1
-                    else:
-                        shutil.rmtree(logs_dir)
-                        console.print(f"  [yellow]cleaned:[/yellow] {logs_dir}")
-                        found += 1
-            if found == 0:
-                console.print("[green]没有找到本地 trace 日志[/green]")
-        else:
-            console.print("[green]没有找到本地 trace 日志[/green]")
-        console.print("说明: xfq clean --traces 只清理本机 kit/examples/*/xfqtrace_logs，不会清设备 /sdcard 或 app data。")
-
-    if all_versions or version:
-        if not v_dir.exists():
-            console.print("[green]没有已安装的 kit 版本[/green]")
-            return
-        try:
-            active = load_active_bundle().version
-        except XfqError:
-            active = None
-        targets = [version] if version else [p.name for p in v_dir.iterdir() if p.is_dir() and p.name != active]
-        if not targets:
-            console.print("[green]没有可删除的旧版本[/green]")
-            return
-        if not yes:
-            if not typer.confirm(f"删除以下版本: {', '.join(targets)}?", default=False):
+            if all_versions:
+                targets = [name for name in list_versions() if name != selected_version()[0]]
+                if not targets:
+                    console.print("[green]没有可删除的旧版本[/green]")
+                    return
+                if not yes and not typer.confirm(f"删除以下版本: {', '.join(targets)}?", default=False):
+                    console.print("已取消")
+                    return
+                for name in uninstall_unused_versions():
+                    console.print(f"  [yellow]removed:[/yellow] {name}")
+                return
+            if not yes and not typer.confirm(f"删除版本 {version}?", default=False):
                 console.print("已取消")
                 return
-        for v in targets:
-            target_path = v_dir / v
-            if target_path.exists():
-                shutil.rmtree(target_path)
-                console.print(f"  [yellow]removed:[/yellow] {v}")
-    # end def clean
+            uninstall_version(str(version))
+            console.print(f"  [yellow]removed:[/yellow] {version}")
+            return
+        except XfqError as exc:
+            _fail(exc)
+            return
+    if not traces:
+        err_console.print("[red]error:[/red] 指定 --traces。删除 kit 版本请用 xfq uninstall。")
+        raise typer.Exit(1)
+    try:
+        bundle = load_active_bundle()
+    except XfqError:
+        bundle = None
+    if bundle and bundle.examples_dir.exists():
+        found = 0
+        for child in sorted(bundle.examples_dir.iterdir()):
+            logs_dir = child / "xfqtrace_logs"
+            if logs_dir.exists() and logs_dir.is_dir():
+                if not yes:
+                    if not typer.confirm(f"清除 {logs_dir} 下的所有 trace 日志?", default=False):
+                        continue
+                shutil.rmtree(logs_dir)
+                console.print(f"  [yellow]cleaned:[/yellow] {logs_dir}")
+                found += 1
+        if found == 0:
+            console.print("[green]没有找到本地 trace 日志[/green]")
+    else:
+        console.print("[green]没有找到本地 trace 日志[/green]")
+    console.print("说明: xfq clean --traces 只清理本机 kit/examples/*/xfqtrace_logs，不会清设备 /sdcard 或 app data。")
 
 
 @app.command()
@@ -276,12 +393,15 @@ def info(json_output: bool = typer.Option(False, "--json", help="输出 JSON")):
     """查看当前 kit 和样本。"""
     try:
         bundle = load_active_bundle()
+        ver, source = selected_version()
         obj = {
             "bundle_version": bundle.version,
             "root": str(bundle.root),
+            "selected_source": source,
             "manifest": bundle.manifest,
             "samples": list_recipes(bundle),
             "installed_versions": list_versions(),
+            "current": ver,
         }
         if json_output:
             _print_json(obj)
@@ -290,8 +410,10 @@ def info(json_output: bool = typer.Option(False, "--json", help="输出 JSON")):
         table.add_column("key")
         table.add_column("value")
         table.add_row("version", bundle.version)
+        table.add_row("source", source)
         table.add_row("root", str(bundle.root))
         table.add_row("default_test", bundle.default_test)
+        table.add_row("installed", ", ".join(obj["installed_versions"]) or "<none>")
         console.print(table)
         if obj["samples"]:
             rt = Table(title="samples")
@@ -302,31 +424,46 @@ def info(json_output: bool = typer.Option(False, "--json", help="输出 JSON")):
                 rt.add_row(str(r.get("name")), str(r.get("package")), "yes" if r.get("default") else "")
             console.print(rt)
     except XfqError as exc:
-        err_console.print(f"[red]error:[/red] {exc}")
-        raise typer.Exit(1)
+        _fail(exc)
 
 
 @app.command()
-def version(json_output: bool = typer.Option(False, "--json", help="输出 JSON"), check: bool = typer.Option(True, "--check/--no-check", help="检查更新通道")):
+def version(
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+    check: Optional[bool] = typer.Option(None, "--check/--no-check", help="检查更新通道；默认跟随 auto-update-check"),
+):
     """查看 CLI 和当前 kit 版本。"""
     try:
         bundle = load_active_bundle()
         bundle_version = bundle.version
     except XfqError:
         bundle_version = None
-    channel = fetch_channel() if check else {}
+    channel = None
+    check_error = None
+    do_check = _auto_update_enabled() if check is None else check
+    if do_check:
+        from .update_check import fetch_remote_channel
+
+        channel, check_error = fetch_remote_channel()
+        if channel is None:
+            channel = {}
+    else:
+        channel = {}
     obj = {
         "xfq_cli_version": __version__,
         "active_bundle_version": bundle_version,
         "channel": channel,
         "cli_update_available": newer(channel.get("cli_version"), __version__) if channel else False,
         "bundle_update_available": newer(channel.get("latest_bundle_version"), bundle_version) if channel else False,
+        "check_error": check_error,
     }
     if json_output:
         _print_json(obj)
         return
     console.print(f"xfq cli: {__version__}")
     console.print(f"active kit: {bundle_version or '<not installed>'}")
+    if do_check and check_error and not channel:
+        console.print(f"[yellow]update check failed:[/yellow] {check_error}")
     if channel:
         if channel.get("latest_bundle_version"):
             console.print(f"latest known kit: {channel.get('latest_bundle_version')}")
@@ -380,16 +517,6 @@ def doctor_cmd(
         return
     console.print(print_human_doctor(result))
 
-@app.command()
-def use(version: str = typer.Argument(..., help="已安装 kit 版本")):
-    """切换当前 xfqtrace-kit 版本。"""
-    try:
-        bundle = use_version(version)
-        console.print(f"[green]Current kit -> {bundle.version}[/green]")
-    except XfqError as exc:
-        err_console.print(f"[red]error:[/red] {exc}")
-        raise typer.Exit(1)
-
 
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def run(
@@ -406,8 +533,7 @@ def run(
         elif not result.get("ok"):
             raise typer.Exit(int(result.get("returncode") or 1))
     except XfqError as exc:
-        err_console.print(f"[red]error:[/red] {exc}")
-        raise typer.Exit(1)
+        _fail(exc)
 
 
 @skill_app.command("install")

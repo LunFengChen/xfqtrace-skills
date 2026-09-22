@@ -14,6 +14,29 @@ DEFAULT_SCRIPT = "半自动化trace.js"
 DEFAULT_RUN_ARGS = ["--inject-backend", "xfinject", "--clear-logs", "target", "--no-decompress"]
 
 
+def _merge_run_args(defaults: list[str], extra_args: list[str] | None) -> list[str]:
+    extra = list(extra_args or [])
+    merged: list[str] = []
+    i = 0
+    while i < len(defaults):
+        flag = defaults[i]
+        takes_value = (
+            flag.startswith("--")
+            and i + 1 < len(defaults)
+            and not defaults[i + 1].startswith("-")
+        )
+        if flag in extra:
+            i += 2 if takes_value else 1
+            continue
+        merged.append(flag)
+        if takes_value:
+            merged.append(defaults[i + 1])
+            i += 2
+        else:
+            i += 1
+    return merged + extra
+
+
 @dataclass(frozen=True)
 class TraceTarget:
     name: str
@@ -56,6 +79,9 @@ def load_recipe(name: str, bundle: Bundle | None = None) -> TraceTarget:
         legacy = bundle.examples_dir / "shp"
         if legacy.exists():
             root = legacy
+    if not root.exists():
+        known = ", ".join(item["name"] for item in list_recipes(bundle)) or "<none>"
+        raise XfqError(f"未知样本 {target!r}；已安装: {known}")
 
     package = SMOKE_PACKAGE if target == SMOKE_PACKAGE else target
     recipe = root / "recipe.json"
@@ -134,9 +160,7 @@ def build_run_command(
         raise XfqError(f"sample recipe/script not found: {target.root}")
     if serial:
         cmd += ["--serial", serial]
-    cmd += target.default_args
-    if extra_args:
-        cmd += extra_args
+    cmd += _merge_run_args(target.default_args, extra_args)
     return cmd
 
 
@@ -155,6 +179,7 @@ def run_recipe(
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["XFQTRACE_KIT_ROOT"] = str(bundle.root)
+    env["PATH"] = str(bundle.bin_dir) + os.pathsep + env.get("PATH", "")
     result: dict[str, Any] = {
         "bundle_version": bundle.version,
         "target": target.name,
@@ -165,7 +190,7 @@ def run_recipe(
     }
     if dry_run:
         return result
-    proc = subprocess.run(cmd, env=env)
+    proc = subprocess.run(cmd, env=env, cwd=str(bundle.root))
     result["returncode"] = proc.returncode
     result["ok"] = proc.returncode == 0
     return result
