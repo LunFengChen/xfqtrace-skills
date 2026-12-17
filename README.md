@@ -118,7 +118,7 @@ xfq version
 发布私有 kit 新版本时，公开 pip 包仍不包含 kit、APK、辅助脚本或密码。用户流程是先从知识星球下载 zip，再安装/覆盖当前 kit：
 
 ```bash
-xfq install ./xfqtrace-kit-2.2.zip -p <password> --force
+xfq install ./xfqtrace-kit-2.3.zip -p <password> --force
 xfq doctor --serial <device-serial>
 xfq run test --serial <device-serial> --dry-run
 ```

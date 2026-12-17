@@ -123,6 +123,9 @@ adb -s <serial> logcat -v threadtime -s xfQTrace
 | `Fatal signal` / `FATAL EXCEPTION` | App/注入/trace 过程崩溃。 |
 | `skip: filter mismatch` | filter 没命中。 |
 | `skip: another trace is already in progress` | 重入/多线程触发，但当前已有 trace 在跑。 |
+| `armTraceHook: decrypted image base=0x...` / `decrypted image watcher: ... rearming` | 加壳 App 的解密镜像已定位并重 arm（`target.decrypted_image`）。 |
+| `kpm mmap watch armed` / `kpm mmap event: decrypted image` | `options.kpm_superkey` 的 KPM mmap 事件路径生效；没有事件行是正常 maps 启发式兜底。 |
+| `recipe trigger: ...` / `xfqtrace_trigger_proxy` | `options.trigger` 主动调用状态；`not ready` 或异常会按 `retry_ms` 重试。 |
 
 ### 3.1 trace 日志后处理：只用两件套
 
@@ -200,7 +203,6 @@ JSON 本身不支持注释，所以版本号直接写在 `app_version`；安装�
 | `inline_hook_backend` | `0`=shadowhook，`1`=frida-gum，`2`=Dobby，`3`=xfqhide_shadow；一般先用 2。 |
 | `plt_hook_backend` | spawn 加载监听：`0`=ByteHook，`1`=LSPlt。不 patch linker 正文。 |
 | `out_format` | 常用 `traceui`；`xfqtrace` 更大；`"xfttd"` 写并行 `.xfttd`，文本 `.log` 当 sidecar。 |
-| `dlopen_watch_hooks` | 默认 true。DexProtector / ACB 在 linker 里自旋时改 `false`，退回 maps 轮询。 |
 | `reflection_thread_hook` | 默认 false。要跟 `pthread_create` / `__bionic_clone` 子线程才开。 |
 | `lz4_compression` | 建议 `{ "enable": true, "level": 0 }`。 |
 | `stop_condition.max_traces` | 命中几次目标调用后自然停。 |
@@ -210,8 +212,12 @@ JSON 本身不支持注释，所以版本号直接写在 `app_version`；安装�
 | `memory_trace` | 内存访问记录，默认别开。 |
 | `sync_flush` | 排查最后日志时临时开，性能很差。 |
 | `logging` | native 日志节奏；不要把 pidcat/logcat 配到这里。 |
-| `multi_thread_trace` | 必须保持 `false`。写成 `true` 会 `fail_config`。 |
+| `kpm_superkey` | KernelPatch superkey；不写就没有内置默认值，`inline_hook_backend: 3` fail-closed，session/payload 注册和 `decrypted_image` 的 KPM mmap watch 不启用。值不会写日志；recipe 是本地私有配置，不要提交或发给他人。 |
+| `trigger` | arm 后在目标进程内主动调用目标（native 或 Java 模式），不需要 frida；常用字段：native `delay_ms/so_name/offset/args/rearm/make_exec/call_proxy/probe`，Java `class_name/method_name/signature/static/ret/args/retry_ms/max_retries`。适合加壳 App 目标不被自然调用的场景，完整说明见 kit `docs/USAGE.md` §1.5.2。 |
+| `multi_thread_trace` | 默认 `false`。2.3 可设 `true`：多线程并发命中时各建独立 VM/logger，trace 名带 `_t<tid>`，并发上限 8，总次数仍受 `max_traces` 限制；不能与 `out_format: "xfttd"` 或 `inline_hook_backend: 3` 组合。 |
 | `exclude_ranges` | 按地址段排除噪音。当前引擎不接受 `trace_modules` / `exclude_modules`。 |
+
+目标字段 `target.decrypted_image`：加壳 App 把原库解密到独立镜像执行时设 `true`，或写 SONAME 字符串 / `{ "soname": "...", "mapping": "memfd:...|anon|...", "max_distance": "0x..." }`；引擎会按解密镜像基址计算 `offset`，镜像若延迟出现由 watcher 重 arm。`targets[]` 的每一项同样支持。已移除的旧配置键 `time_warp`、`isolated_trace_process`、`dlopen_watch_hooks` 会被 configure 按未知键拒绝。
 
 ## 6. hook_format 速查
 
@@ -261,7 +267,7 @@ JNI 参数通常：`x0=JNIEnv*`，`x1=this/jclass`，业务参数从 `x2` 开始
 ]
 ```
 
-`options.multi_thread_trace` 必须保持 `false`。写成 `true` 会 `fail_config`。子线程 trace 用 `reflection_thread_hook: true`。多 target / 多 session 在隔壁 `features/multitarget-concurrency` 分支，不在当前 kit 引擎。
+`options.multi_thread_trace=true`（2.3）让同一目标被多个业务线程并发命中时各建独立 QBDI VM/logger（文件名带 `_t<tid>`）；不能与 `out_format: "xfttd"` 或 `inline_hook_backend: 3` 组合。只抓一个线程的子线程调用仍用 `reflection_thread_hook: true`。多 target（同一 SO）用 `targets[]`，见 kit `docs/USAGE.md` §1.5.1。
 
 新样本不要一开始乱排除；先跑通最小配置，再按 trace 噪音和体积加 `exclude_ranges`。
 
@@ -371,7 +377,7 @@ xfq uninstall <v>            # 删除指定版本
    包名、版本、来源（商店 / 用户本地路径）。能拿到 APK 就复制进待发目录，不要让作者猜是哪一版。lite kit 不内置业务 APK。
 
 2. **recipe**
-   优先 `examples/<package>/recipe.json`。没有 recipe 就贴 `半自动化trace.js` 顶部 `CONFIG` 的关键段：`target`、`options.inline_hook_backend`、`plt_hook_backend`、`filter`、`hook_format`、`dlopen_watch_hooks`、`reflection_thread_hook`。不要整份大 JS。
+   优先 `examples/<package>/recipe.json`。没有 recipe 就贴 `半自动化trace.js` 顶部 `CONFIG` 的关键段：`target`、`options.inline_hook_backend`、`plt_hook_backend`、`filter`、`hook_format`、`reflection_thread_hook`。不要整份大 JS。
 
 3. **完整命令**
    实际跑过的那一条，包含 `--serial`、`--inject-backend`、`--recipe` / `--script`、`--clear-logs`、`--bypass`（仅 frida-server）。不要事后凭记忆改写。
@@ -412,7 +418,7 @@ not_sure: <还缺什么，例如没 APK、没触发步骤>
 
 ### 12.4 打成一个目录交给用户发给作者
 
-在临时目录组包，不要把整个 kit、不要把 `xfq clean` 会清掉的历史 `xfqtrace_logs` 全塞进去：
+在临时目录组包，不要把整个 kit、不要把 `xfq clean` 会清掉的历史 `xfqtrace_logs` 全塞进去。打包前检查 `recipe.json`：删掉 `options.kpm_superkey` 或替换为 `<REDACTED>`，不要把真实 superkey、密码、星球下载地址放进反馈包：
 
 ```text
 xfqtrace-feedback-<package>-<YYYYMMDD>/
@@ -451,3 +457,37 @@ zip -r xfqtrace-feedback-<package>-<YYYYMMDD>.zip xfqtrace-feedback-<package>-<Y
 ```
 
 把 zip 交给用户，由用户发给作者。不要替用户公开上传 APK，不要把密码、superkey、星球下载地址写进包里。
+
+## 13. 时序检测 / anti-trace：已知边界和诊断
+
+时序检测**完全不处理**：引擎没有任何时钟伪装。agent 要能识别这类检测并如实告诉用户，不要承诺"隐身"。
+
+### 引擎默认处理的（与时间无关）
+
+- 匿名可执行段：`xfqtrace-hide` KPM 0.3.9+ 对会话进程把无名 `r-xp` 匿名行降级成 `rw-p`（maps/smaps/smaps_rollup）；没装 KPM 无效。
+- session/payload 注册：`options.kpm_superkey` 配置后，引擎在 `xfqtrace_start` 里自己向 `xfqtrace-hide` 注册当前进程和 payload VMA 区间；没配 key 或模块没装时自动跳过。
+- 配置文件：xfinject `-app-file` 的 `files/xfqtrace_config.json` 在 `xfqtrace_configure_file_and_start_async` 读入后立即删除。
+
+### 时序检测：明确挡不住
+
+- 被 trace 的函数**内部自计时**（函数自己读时钟算耗时）
+- 调用方在函数外面掐表（`clock_gettime`、`System.nanoTime`/`SystemClock`）
+- 内联 SVC / 直接 syscall / vDSO 直调
+- ARM 硬件计数器 CNTVCT / rdtsc
+- 跨线程/跨进程时钟对比（realtime vs monotonic、system_server、Binder 时间戳）
+
+全量 DBI 慢约 1000 倍是物理事实，以上任何一条都能看到真实耗时。引擎不提供任何时钟伪装，这类检测需要用户自行处理（见下）。
+
+### agent 怎么发现 App 在用时序检测
+
+- trace 期间/结束后 App 行为异常：走 anti-tamper 分支、返回错误值、闪退、上报"环境异常"、结果变成垃圾。
+- 目标函数自己读时钟（`clock_gettime`、`System.nanoTime`/`SystemClock`、内联 `mrs x0, cntvct_el0`、`svc #0`）。
+- App 有"耗时超过阈值就失败"的逻辑，且正常耗时在 ms 级。
+- 参考 tracedemo 的 `anti_trace_audit`（native 实现：prologue、maps、时序、mprotect 扰动等），广播 `com.xiaofeng.qbdi.ANTI_TRACE_AUDIT` 可看 App 视角的检测结果。
+
+### 遇到时序检测怎么办（不保证隐身）
+
+- 用 native trigger + filter 选窗口：在 App 自身检测逻辑没在测的时间窗里 trace 目标函数。
+- 缩小 trace 范围（`max_traces`、`filter`、`exclude_ranges`），降低真实开销。
+- 长时间挂着跑业务的目标：改用轻量 hook（只记调用/参数），不要用全量 DBI。
+- 如实告诉用户：这类目标用全量 DBI trace 必然会被时序检测发现，拿到的 trace 可能已经走了 anti-tamper 分支。
